@@ -1,0 +1,164 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#171923">
+<title>Hitomi OCR Search - Safari prototype</title>
+<style>
+:root{color-scheme:dark;--bg:#11131a;--panel:#1b1f2b;--line:#303748;--muted:#aab2c3;--accent:#8ab4ff;--ok:#8bd5a5}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:#f3f5fa;font:15px/1.5 -apple-system,BlinkMacSystemFont,"Hiragino Sans","Yu Gothic",sans-serif}
+main{max-width:900px;margin:auto;padding:20px 14px 60px}h1{font-size:24px;margin:0 0 4px}h2{font-size:18px;margin:0 0 12px}.sub{color:var(--muted);font-size:13px;margin:0 0 18px}
+.panel{background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:16px;margin:14px 0}
+label{display:block;font-size:13px;color:var(--muted);margin:10px 0 5px}
+input,select,button,textarea{font:inherit}input[type=text],input[type=url],textarea,select{width:100%;background:#10131b;border:1px solid #3a4355;color:#fff;border-radius:9px;padding:11px}
+input[type=file]{width:100%;padding:10px;background:#10131b;border:1px dashed #59657b;border-radius:9px}
+button{border:0;border-radius:9px;padding:11px 14px;background:#3869b8;color:white;font-weight:650;cursor:pointer}
+button.secondary{background:#30394a}button.danger{background:#7b3540}button:disabled{opacity:.45;cursor:not-allowed}
+.grid{display:grid;grid-template-columns:1fr 1fr;gap:10px}.actions{display:flex;gap:8px;flex-wrap:wrap;margin-top:12px}
+.note{font-size:12px;color:var(--muted)}.status{background:#10131b;border:1px solid var(--line);border-radius:9px;padding:10px;margin-top:10px;white-space:pre-wrap}
+progress{width:100%;height:12px;accent-color:var(--accent);margin-top:10px}
+.result{border-top:1px solid var(--line);padding:12px 0}.result:first-child{border-top:0}
+.result a{color:var(--accent);text-decoration:none}.meta{font-size:12px;color:var(--muted);margin:3px 0 7px}
+.snippet{white-space:pre-wrap;overflow-wrap:anywhere;background:#10131b;padding:9px;border-radius:8px;font-size:13px}
+.pill{display:inline-block;border:1px solid var(--line);border-radius:99px;padding:2px 8px;font-size:11px;color:var(--ok)}
+footer{color:var(--muted);font-size:12px;margin-top:22px}
+@media(max-width:600px){.grid{grid-template-columns:1fr}.panel{padding:13px}h1{font-size:21px}}
+</style>
+</head>
+<body><main>
+<header><h1>Hitomi OCR Search</h1><p class="sub">Safari向け・端末内OCR / IndexedDB保存プロトタイプ</p></header>
+
+<section class="panel">
+<h2>1. 作品情報と画像を取り込む</h2>
+<label for="title">作品タイトル（任意）</label><input id="title" type="text" placeholder="作品名">
+<label for="workUrl">作品ページURL（任意・実際のURLを入力）</label><input id="workUrl" type="url" placeholder="https://hitomi.la/...">
+<label for="pageTemplate">ページ個別URLのテンプレート（任意）</label><input id="pageTemplate" type="text" placeholder="実際に確認できたURL形式がある場合のみ。{page} をページ番号に置換">
+<p class="note">テンプレートを知らない場合は空欄にしてください。作品ページへのリンクだけを保存します。</p>
+<label for="files">漫画ページ画像（複数選択可）</label><input id="files" type="file" accept="image/png,image/jpeg,image/webp,image/bmp" multiple>
+<p class="note">Safariの「ファイル」から画像を選択してください。画像は外部サーバーへ送信せず、端末内でOCRします。</p>
+<div class="actions"><button id="start">選択画像をOCRして保存</button><button id="stop" class="secondary" disabled>停止</button></div>
+<progress id="progress" value="0" max="100"></progress>
+<div id="status" class="status" role="status">待機中。画像を選択してください。</div>
+</section>
+
+<section class="panel">
+<h2>2. OCR全文検索</h2>
+<label for="query">検索語（複数は改行またはカンマ区切り）</label>
+<textarea id="query" rows="3" placeholder="在庫切れ&#10;売り切れ&#10;先生&#10;購入"></textarea>
+<div class="grid">
+<div><label for="mode">検索方式</label><select id="mode"><option value="or">いずれかを含む（OR）</option><option value="and">すべてを含む（AND）</option><option value="phrase">入力全体と部分一致</option></select></div>
+<div><label for="filterTitle">作品タイトルで絞り込み</label><input id="filterTitle" type="text" placeholder="任意"></div>
+</div>
+<div class="actions"><button id="search">検索</button><button id="export" class="secondary">OCRデータを書き出す</button><button id="backupImport" class="secondary">バックアップを読み込む</button><input id="backupFile" type="file" accept="application/json" hidden></div>
+<div id="stats" class="note"></div><div id="results"></div>
+</section>
+
+<section class="panel">
+<h2>3. データ管理</h2>
+<div id="storage" class="status">保存容量を確認中…</div>
+<div class="actions"><button id="refresh" class="secondary">件数・容量を更新</button><button id="clear" class="danger">OCRデータをすべて削除</button></div>
+<p class="note">保存データはこのWebアプリの同じURL・同じSafariプロファイル内に限られます。定期的にJSONバックアップを保存してください。</p>
+</section>
+
+<footer>
+<strong>制限事項：</strong>この試作版はHitomi全作品を自動巡回しません。サイト側の画像を無断で一括取得したり、アクセス制限を回避したりする機能はありません。閲覧・保存が許可された画像を手動で選択してOCRします。作品URLとページURLは入力されたものだけをリンク化します。日本語OCRの精度は縦書き・装飾文字・小さい文字で低下する場合があります。
+</footer>
+</main>
+<script src="https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/tesseract.min.js"></script>
+<script>
+(()=>{
+"use strict";
+const DB_NAME="hitomi-ocr-safari", STORE="pages", DB_VERSION=1;
+let db=null, worker=null, stopRequested=false, busy=false;
+const $=id=>document.getElementById(id);
+const status=(s)=>$("status").textContent=s;
+const safe=(s)=>String(s??"").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+function openDB(){return new Promise((resolve,reject)=>{
+ const req=indexedDB.open(DB_NAME,DB_VERSION);
+ req.onupgradeneeded=()=>{const d=req.result;if(!d.objectStoreNames.contains(STORE)){const st=d.createObjectStore(STORE,{keyPath:"id",autoIncrement:true});st.createIndex("title","title");st.createIndex("created","created");}};
+ req.onsuccess=()=>resolve(req.result);req.onerror=()=>reject(req.error);
+});}
+function txDone(tx){return new Promise((res,rej)=>{tx.oncomplete=()=>res();tx.onerror=()=>rej(tx.error);tx.onabort=()=>rej(tx.error||new Error("処理が中断されました"));});}
+async function savePage(row){const tx=db.transaction(STORE,"readwrite");tx.objectStore(STORE).add(row);await txDone(tx);}
+async function allRows(){return new Promise((resolve,reject)=>{const r=db.transaction(STORE).objectStore(STORE).getAll();r.onsuccess=()=>resolve(r.result);r.onerror=()=>reject(r.error);});}
+async function countRows(){return new Promise((resolve,reject)=>{const r=db.transaction(STORE).objectStore(STORE).count();r.onsuccess=()=>resolve(r.result);r.onerror=()=>reject(r.error);});}
+async function clearRows(){const tx=db.transaction(STORE,"readwrite");tx.objectStore(STORE).clear();await txDone(tx);}
+function pageNumber(file,index){const m=file.name.match(/(?:page|p|_|-|第)?\s*(\d{1,4})(?=\.[^.]+$)/i);return m?Number(m[1]):index+1;}
+function makePageUrl(template,n){if(!template)return "";return template.replaceAll("{page}",String(n));}
+async function refresh(){
+ const n=await countRows();let estimate={};if(navigator.storage?.estimate)estimate=await navigator.storage.estimate();
+ const used=estimate.usage?`${(estimate.usage/1024/1024).toFixed(1)} MB`:"不明";
+ const quota=estimate.quota?`${(estimate.quota/1024/1024).toFixed(0)} MB`:"不明";
+ $("storage").textContent=`保存ページ数：${n}\n使用量：約 ${used} / 推定上限 ${quota}`;
+}
+async function ensureWorker(){
+ if(worker)return worker;
+ if(!window.Tesseract)throw new Error("OCRライブラリを読み込めません。通信環境を確認してください。");
+ worker=await Tesseract.createWorker("jpn+eng",1,{logger:m=>{
+  if(m.status==="recognizing text")status(`OCR処理中… ${Math.round((m.progress||0)*100)}%`);
+ }});
+ return worker;
+}
+$("start").addEventListener("click",async()=>{
+ if(busy)return;
+ const files=[...$("files").files].filter(f=>/^image\/(png|jpeg|webp|bmp)$/.test(f.type));
+ if(!files.length){status("画像ファイルを選択してください。");return;}
+ busy=true;stopRequested=false;$("start").disabled=true;$("stop").disabled=false;
+ $("progress").value=0;
+ try{
+  const w=await ensureWorker(),title=$("title").value.trim(),workUrl=$("workUrl").value.trim(),tpl=$("pageTemplate").value.trim();
+  for(let i=0;i<files.length;i++){
+   if(stopRequested)break;
+   const f=files[i],n=pageNumber(f,i);
+   status(`${i+1}/${files.length}：${f.name} をOCRしています…`);
+   const out=await w.recognize(f);
+   const text=out.data.text||"";
+   await savePage({title:title||"（タイトル未設定）",workUrl,pageUrl:makePageUrl(tpl,n),page:n,fileName:f.name,text,confidence:out.data.confidence||0,created:Date.now()});
+   $("progress").value=((i+1)/files.length)*100;
+  }
+  status(stopRequested?"途中で停止しました。処理済みページは保存されています。":`${files.length}件の画像を処理しました。`);
+ }catch(e){status("エラー："+(e?.message||e));}
+ finally{busy=false;$("start").disabled=false;$("stop").disabled=true;await refresh();}
+});
+$("stop").addEventListener("click",()=>{stopRequested=true;status("現在のページの処理後に停止します…");});
+$("search").addEventListener("click",async()=>{
+ const rows=await allRows(),raw=$("query").value.trim(),mode=$("mode").value,filter=$("filterTitle").value.trim().toLowerCase();
+ const terms=raw.split(/[\n,、]+/).map(x=>x.trim()).filter(Boolean);
+ let hits=rows.filter(r=>{
+  if(filter&&!r.title.toLowerCase().includes(filter))return false;
+  if(!terms.length)return true;
+  const t=(r.text||"").toLowerCase();
+  if(mode==="and")return terms.every(x=>t.includes(x.toLowerCase()));
+  if(mode==="phrase")return t.includes(raw.toLowerCase());
+  return terms.some(x=>t.includes(x.toLowerCase()));
+ }).sort((a,b)=>b.created-a.created);
+ $("stats").textContent=`検索結果：${hits.length}ページ / 登録済み ${rows.length}ページ`;
+ $("results").innerHTML=hits.slice(0,300).map(r=>{
+  const matched=terms.filter(x=>(r.text||"").toLowerCase().includes(x.toLowerCase()));
+  let excerpt=r.text||"（認識文字なし）";
+  if(matched.length){const at=excerpt.toLowerCase().indexOf(matched[0].toLowerCase());if(at>=0)excerpt=excerpt.slice(Math.max(0,at-90),Math.min(excerpt.length,at+220));}
+  const workHref=safeHttpUrl(r.workUrl),pageHref=safeHttpUrl(r.pageUrl);
+  const links=[workHref?`<a href="${safe(workHref)}" target="_blank" rel="noopener">作品ページを開く</a>`:"",pageHref?`<a href="${safe(pageHref)}" target="_blank" rel="noopener">ページリンクを開く</a>`:""].filter(Boolean).join(" ・ ");
+  return `<article class="result"><strong>${safe(r.title)}</strong> <span class="pill">OCR一致</span><div class="meta">${safe(r.fileName)} ・ ページ ${safe(r.page)} ・ 信頼度 ${Math.round(r.confidence)}%</div><div class="snippet">${safe(excerpt)}</div><div class="meta">${links||"リンク未登録（作品URLを入力して再取り込みしてください）"}</div></article>`;
+ }).join("")||"<p class='note'>一致するページはありません。</p>";
+ if(hits.length>300)$("results").insertAdjacentHTML("beforeend","<p class='note'>表示は先頭300件までです。</p>");
+});
+$("export").addEventListener("click",async()=>{
+ const rows=await allRows(),blob=new Blob([JSON.stringify({version:1,exportedAt:new Date().toISOString(),pages:rows},null,2)],{type:"application/json"});
+ const a=document.createElement("a");a.href=URL.createObjectURL(blob);a.download="hitomi-ocr-backup.json";a.click();URL.revokeObjectURL(a.href);
+});
+$("backupImport").addEventListener("click",()=>$("backupFile").click());
+$("backupFile").addEventListener("change",async e=>{
+ const f=e.target.files[0];if(!f)return;
+ try{const obj=JSON.parse(await f.text());if(!Array.isArray(obj.pages))throw new Error("バックアップ形式が違います");
+  for(const p of obj.pages){const tx=db.transaction(STORE,"readwrite");const {id,...row}=p;tx.objectStore(STORE).add(row);await txDone(tx);}
+  status(`${obj.pages.length}件を読み込みました。`);await refresh();
+ }catch(err){status("読み込みエラー："+err.message);}e.target.value="";
+});
+$("clear").addEventListener("click",async()=>{if(confirm("保存済みOCRデータをすべて削除します。よろしいですか？")){await clearRows();$("results").innerHTML="";$("stats").textContent="";await refresh();status("すべて削除しました。");}});
+$("refresh").addEventListener("click",refresh);
+(async()=>{try{db=await openDB();await refresh();if(navigator.storage?.persist){const p=await navigator.storage.persist();$("storage").textContent+="\n永続化："+(p?"許可済み":"ブラウザーの判断で未許可");}}catch(e){status("初期化エラー："+e.message);}})();
+})();
+</script>
+</body></html>
